@@ -1,0 +1,143 @@
+{
+  "SchemaVersion": 2,
+  "Ticker": "NVDA",
+  "CompanyName": "NVDA Demo Company",
+  "GeneratedAt": "2026-08-28T10:00:00Z",
+  "Demo": true,
+  "XPosts": [
+    {
+      "Id": "demo-post-1",
+      "Text": "DEMO DATA: An example executive discusses demand and supply constraints affecting the company.",
+      "CreatedAt": "2026-08-28T09:42:00Z",
+      "Username": "example_executive",
+      "DisplayName": "Example Executive",
+      "Category": "Executive",
+      "InfluenceScore": 91,
+      "Followers": 1250000,
+      "Trusted": true,
+      "Classification": "trusted catalogue",
+      "Verified": true,
+      "Url": ""
+    },
+    {
+      "Id": "demo-post-2",
+      "Text": "DEMO DATA: An example analyst comments on a revised growth forecast. This is not a real post.",
+      "CreatedAt": "2026-08-28T08:55:00Z",
+      "Username": "example_analyst",
+      "DisplayName": "Example Analyst",
+      "Category": "Analyst",
+      "InfluenceScore": 76,
+      "Followers": 218000,
+      "Trusted": false,
+      "Classification": "role stated in biography",
+      "Verified": true,
+      "Url": ""
+    }
+  ],
+  "News": [
+    {
+      "Id": "demo-news-1",
+      "Title": "DEMO: Company announces an example product update",
+      "Summary": "Sample news content used only to preview the StockLens interface.",
+      "Author": "Demo Newswire",
+      "CreatedAt": "2026-08-28T09:30:00Z",
+      "Url": ""
+    },
+    {
+      "Id": "demo-news-2",
+      "Title": "DEMO: Analysts discuss an example demand outlook",
+      "Summary": "This headline and summary are fictional and must not be used for trading.",
+      "Author": "Demo Markets",
+      "CreatedAt": "2026-08-28T08:10:00Z",
+      "Url": ""
+    }
+  ],
+  "Filings": [
+    {
+      "Form": "8-K",
+      "FilingDate": "2026-08-27",
+      "ReportDate": "2026-08-27",
+      "Description": "DEMO current report",
+      "Accession": "demo-001",
+      "Url": ""
+    },
+    {
+      "Form": "10-Q",
+      "FilingDate": "2026-08-20",
+      "ReportDate": "2026-07-31",
+      "Description": "DEMO quarterly report",
+      "Accession": "demo-002",
+      "Url": ""
+    }
+  ],
+  "Insiders": [
+    {
+      "Owner": "Example Director",
+      "Transaction": "Purchase",
+      "Code": "P",
+      "Date": "2026-08-26",
+      "Shares": 2500,
+      "PricePerShare": 100.0,
+      "EstimatedValue": 250000.0,
+      "Ownership": "D",
+      "SharesAfter": "12500",
+      "Url": ""
+    }
+  ],
+  "Ratings": [
+    {
+      "Id": "demo-rating-1",
+      "Date": "2026-08-28",
+      "Time": "08:00:00",
+      "Action": "Upgrades",
+      "Firm": "Example Securities",
+      "Analyst": "Sample Analyst",
+      "RatingPrior": "Neutral",
+      "RatingCurrent": "Buy",
+      "PricePrior": "110",
+      "PriceCurrent": "135",
+      "Importance": 4,
+      "Url": ""
+    }
+  ],
+  "AISummary": {
+    "SourceHash": "demo-source-hash",
+    "Model": "gpt-5.6-sol",
+    "GeneratedAt": "2026-08-28T10:00:00Z",
+    "FromCache": false,
+    "Summary": {
+      "overview": "Fictional demo sources show constructive product and analyst commentary, alongside a sample insider purchase. The data is illustrative only.",
+      "market_tone": "mixed",
+      "confidence": "low",
+      "key_takeaways": [
+        { "text": "Example demand commentary is positive, but the source also mentions supply constraints.", "source_ids": ["X1"] }
+      ],
+      "catalysts": [
+        { "text": "The fictional product update could be a catalyst if supported by real customer demand.", "source_ids": ["N1"] }
+      ],
+      "risks": [
+        { "text": "Supply constraints could limit the ability to meet demand.", "source_ids": ["X1"] }
+      ],
+      "sec_and_insiders": [
+        { "text": "A fictional director purchase is shown, but one transaction alone does not establish a trend.", "source_ids": ["INS1"] }
+      ],
+      "sentiment_and_analysts": [
+        { "text": "The fictional rating moved from Neutral to Buy with a higher price target.", "source_ids": ["A1"] }
+      ],
+      "data_gaps": ["Demo data is fictional", "No price, earnings, or valuation data is included"],
+      "disclaimer": "AI-generated demo summary. Verify real information at original sources; this is not financial advice."
+    },
+    "Usage": { "EstimatedUsd": 0.0, "MonthlyLimit": 25.0, "Month": "2026-08", "LastRequestUsd": 0.0 }
+  },
+  "AIUsage": {
+    "EstimatedUsd": 0.0,
+    "MonthlyLimit": 25.0,
+    "Month": "2026-08"
+  },
+  "Errors": [],
+  "Usage": {
+    "EstimatedUsd": 4.25,
+    "MonthlyLimit": 100.0,
+    "Month": "2026-08"
+  }
+}

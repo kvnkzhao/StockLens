@@ -1,0 +1,19 @@
+[
+  { "username": "elonmusk", "category": "Executive", "note": "Manually curated" },
+  { "username": "satyanadella", "category": "Executive", "note": "Manually curated" },
+  { "username": "tim_cook", "category": "Executive", "note": "Manually curated" },
+  { "username": "LisaSu", "category": "Executive", "note": "Manually curated" },
+  { "username": "brian_armstrong", "category": "Executive", "note": "Manually curated" },
+  { "username": "CathieDWood", "category": "Investor", "note": "Manually curated" },
+  { "username": "BillAckman", "category": "Investor", "note": "Manually curated" },
+  { "username": "mcuban", "category": "Investor", "note": "Manually curated" },
+  { "username": "chamath", "category": "Investor", "note": "Manually curated" },
+  { "username": "elerianm", "category": "Investor", "note": "Manually curated" },
+  { "username": "jimcramer", "category": "Analyst", "note": "Manually curated market commentator" },
+  { "username": "fundstrat", "category": "Analyst", "note": "Manually curated research account" },
+  { "username": "SenWarren", "category": "Politician", "note": "Manually curated" },
+  { "username": "SenSanders", "category": "Politician", "note": "Manually curated" },
+  { "username": "tedcruz", "category": "Politician", "note": "Manually curated" },
+  { "username": "AOC", "category": "Politician", "note": "Manually curated" }
+]
+
