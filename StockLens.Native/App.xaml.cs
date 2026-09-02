@@ -9,6 +9,7 @@ public partial class App : Application
         base.OnStartup(e);
         DispatcherUnhandledException += (_, args) =>
         {
+            AppLog.Write("App", "Unhandled UI exception", args.Exception);
             MessageBox.Show(args.Exception.Message, "StockLens error", MessageBoxButton.OK, MessageBoxImage.Error);
             args.Handled = true;
         };

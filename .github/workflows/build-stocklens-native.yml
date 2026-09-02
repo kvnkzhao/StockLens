@@ -32,7 +32,7 @@ jobs:
         run: dotnet publish StockLens.Native/StockLens.Native.csproj -c Release -r win-x64 --self-contained true --no-restore -o artifacts/portable/StockLens
       - name: Create portable ZIP
         shell: pwsh
-        run: Compress-Archive -Path artifacts/portable/StockLens -DestinationPath artifacts/StockLens-Portable-1.0.0-win-x64.zip -CompressionLevel Optimal
+        run: Compress-Archive -Path artifacts/portable/StockLens -DestinationPath artifacts/StockLens-Portable-1.1.0-win-x64.zip -CompressionLevel Optimal
       - name: Install Inno Setup
         shell: pwsh
         run: choco install innosetup --yes --no-progress
@@ -41,13 +41,13 @@ jobs:
         run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DSourceDir=$((Resolve-Path artifacts/portable/StockLens).Path)" "/DOutputDir=$((Resolve-Path artifacts).Path)" StockLens.Native/installer/StockLens.iss'
       - name: Generate checksums
         shell: pwsh
-        run: Get-FileHash artifacts/StockLens-Portable-1.0.0-win-x64.zip, artifacts/StockLens-Setup-1.0.0-win-x64.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $([IO.Path]::GetFileName($_.Path))" } | Set-Content artifacts/SHA256SUMS.txt
+        run: Get-FileHash artifacts/StockLens-Portable-1.1.0-win-x64.zip, artifacts/StockLens-Setup-1.1.0-win-x64.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $([IO.Path]::GetFileName($_.Path))" } | Set-Content artifacts/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: StockLens-Native-1.0.0
+          name: StockLens-Native-1.1.0
           path: |
-            artifacts/StockLens-Portable-1.0.0-win-x64.zip
-            artifacts/StockLens-Setup-1.0.0-win-x64.exe
+            artifacts/StockLens-Portable-1.1.0-win-x64.zip
+            artifacts/StockLens-Setup-1.1.0-win-x64.exe
             artifacts/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30

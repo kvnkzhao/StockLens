@@ -8,13 +8,13 @@
 [Setup]
 AppId={{754EEB5F-F991-4DB4-9D30-C731EA940C21}
 AppName=StockLens
-AppVersion=1.0.0
+AppVersion=1.1.0
 AppPublisher=StockLens Personal Project
 DefaultDirName={localappdata}\Programs\StockLens
 DefaultGroupName=StockLens
 UninstallDisplayName=StockLens
 OutputDir={#OutputDir}
-OutputBaseFilename=StockLens-Setup-1.0.0-win-x64
+OutputBaseFilename=StockLens-Setup-1.1.0-win-x64
 Compression=lzma2/ultra64
 SolidCompression=yes
 PrivilegesRequired=lowest

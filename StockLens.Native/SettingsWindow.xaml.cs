@@ -12,6 +12,7 @@ public partial class SettingsWindow : Window
     public SettingsWindow(SettingsService service, AppSettings settings, bool firstRun = false)
     {
         InitializeComponent();
+        SourceInitialized += (_, _) => WindowAppearance.ApplyDark(this);
         _service = service;
         _settings = settings;
         _firstRun = firstRun;

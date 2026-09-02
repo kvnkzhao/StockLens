@@ -15,6 +15,12 @@ public sealed class MarketDataService
 
     public MarketDataService(TickerDetector detector) { _detector = detector; _summary = new SummaryService(_http); }
 
+    public async Task<int> WarmupTickerIndexAsync(AppSettings settings, CancellationToken token)
+    {
+        if (!string.IsNullOrWhiteSpace(settings.SecContactEmail)) await RefreshSecIndexAsync(settings.SecContactEmail, token);
+        return _detector.Index.Count;
+    }
+
     public async Task<MarketBundle> FetchAsync(string ticker, AppSettings settings, CancellationToken token)
     {
         ticker = TickerDetector.Normalize(ticker);
@@ -216,7 +222,7 @@ public sealed class MarketDataService
     private static HttpRequestMessage SecRequest(string url, string email)
     {
         var request = new HttpRequestMessage(HttpMethod.Get, url);
-        request.Headers.UserAgent.ParseAdd($"StockLens/1.0 ({email})");
+        request.Headers.UserAgent.ParseAdd($"StockLens/1.1 ({email})");
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         return request;
     }

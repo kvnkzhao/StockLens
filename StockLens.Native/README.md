@@ -1,4 +1,4 @@
-# StockLens Native 1.0
+# StockLens Native 1.1
 
 StockLens Native is the compiled Windows 11 replacement for the original
 PowerShell/WPF prototype. The shipped application does not invoke PowerShell.
@@ -10,6 +10,10 @@ PowerShell/WPF prototype. The shipped application does not invoke PowerShell.
 - Automatically imports compatible credentials and preferences from the
   original `%LOCALAPPDATA%\StockLens\settings.json` file.
 - Runs Windows OCR locally and displays the sidebar without a console window.
+- Prioritizes the active chart header and confirms symbols across scans to avoid
+  unrelated TradingView labels being treated as tickers.
+- Uses a fully templated dark-navy interface that remains consistent regardless
+  of the current Windows light/dark theme.
 - Ships as both a portable ZIP and a normal per-user installer.
 
 ## Privacy

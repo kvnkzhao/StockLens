@@ -6,11 +6,132 @@ namespace StockLens;
 public sealed class TickerDetector
 {
     private readonly Dictionary<string, TickerEntry> _index = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly Regex Cashtag = new(@"(?<![A-Z0-9])\$([A-Z][A-Z0-9.\-]{0,9})\b", RegexOptions.Compiled);
-    private static readonly Regex Exchange = new(@"\b(?:NASDAQ|NYSE|NYSEARCA|AMEX|OTC)\s*:\s*([A-Z][A-Z0-9.\-]{0,9})\b", RegexOptions.Compiled);
-    private static readonly Regex Token = new(@"(?<![A-Z0-9])([A-Z][A-Z0-9.\-]{1,5})\b", RegexOptions.Compiled);
+    private static readonly Regex Cashtag = new(@"(?<![A-Z0-9])\$\s*([A-Z][A-Z0-9.\-]{0,9})\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex StrongExchange = new(@"\b(?:NASDAQ|NYSE|NYSEARCA|AMEX|OTC|OTCQX|OTCQB)\s*:\s*([A-Z][A-Z0-9.\-]{0,9})\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex AnyExchange = new(@"\b(?:NASDAQ|NYSE|NYSEARCA|AMEX|OTC|OTCQX|OTCQB)\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex Token = new(@"(?<![A-Z0-9])([A-Z][A-Z0-9.\-]{0,9})(?![A-Z0-9])", RegexOptions.Compiled);
+    private static readonly Regex FinanceApp = new(@"TRADINGVIEW|THINKORSWIM|WEBULL|IBKR|INTERACTIVE\s+BROKERS|ETRADE|FIDELITY|SCHWAB|MARKETWATCH|BLOOMBERG|YAHOO\s+FINANCE|FINVIZ|KOYFIN", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly HashSet<string> PlainTokenStopWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ADD", "ALL", "AUTO", "BACK", "BUY", "CANCEL", "CHART", "CLOSE", "DATA", "DAY", "EDIT", "FULL", "HELP",
+        "HIGH", "HOME", "IND", "INFO", "LAYOUT", "LOAD", "LONG", "LOW", "MARKET", "MENU", "MORE", "NEWS", "NOW",
+        "OPEN", "ORDER", "PRICE", "RANGE", "SAVE", "SEARCH", "SELL", "SET", "SETTINGS", "SHORT", "STOCK", "TIME",
+        "TRADE", "TRADING", "UTC", "VIEW", "VOL", "VOLUME", "WATCH", "WEEK", "YEAR"
+    };
 
     public TickerDetector()
+    {
+        LoadBundledIndex();
+        LoadCachedSecIndex();
+    }
+
+    internal TickerDetector(IEnumerable<TickerEntry> entries)
+    {
+        foreach (var entry in entries) _index[entry.Ticker] = entry;
+    }
+
+    public IReadOnlyDictionary<string, TickerEntry> Index => _index;
+
+    public static string Normalize(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "";
+        var ticker = Regex.Replace(value.Trim().ToUpperInvariant(), @"^(NASDAQ|NYSE|NYSEARCA|AMEX|OTC|OTCQX|OTCQB):", "").TrimStart('$').Trim();
+        return Regex.IsMatch(ticker, @"^[A-Z][A-Z0-9.\-]{0,9}$") ? ticker : "";
+    }
+
+    public List<TickerCandidate> Detect(OcrCapture capture)
+    {
+        var scores = new Dictionary<string, (double Score, string Reason)>(StringComparer.OrdinalIgnoreCase);
+        var appContext = capture.ProcessName + " " + capture.WindowTitle;
+        var isFinanceApp = FinanceApp.IsMatch(appContext);
+
+        void Add(string value, double score, string reason, bool explicitSymbol = false)
+        {
+            var ticker = Normalize(value);
+            if (!_index.ContainsKey(ticker)) return;
+            if (!explicitSymbol && (ticker.Length < 3 || PlainTokenStopWords.Contains(ticker))) return;
+            if (scores.TryGetValue(ticker, out var prior))
+            {
+                var strongestReason = score > prior.Score ? reason : prior.Reason;
+                scores[ticker] = (Math.Min(1, Math.Max(prior.Score, score) + .012), strongestReason);
+            }
+            else scores[ticker] = (Math.Clamp(score, 0, 1), reason);
+        }
+
+        void AddExplicit(string text, double cashtagScore, double exchangeScore, string region)
+        {
+            foreach (Match match in Cashtag.Matches(text)) Add(match.Groups[1].Value, cashtagScore, $"{region} cashtag", true);
+            foreach (Match match in StrongExchange.Matches(text)) Add(match.Groups[1].Value, exchangeScore, $"{region} exchange label", true);
+        }
+
+        AddExplicit(capture.WindowTitle, 1, 1, "window title");
+        AddExplicit(capture.HeaderText, .99, .99, "chart header");
+        AddExplicit(capture.FullText, .96, .96, "screen");
+
+        if (isFinanceApp)
+        {
+            var titleTokens = Tokens(capture.WindowTitle).ToList();
+            for (var i = 0; i < titleTokens.Count; i++) Add(titleTokens[i], .965 - Math.Min(.08, i * .008), "finance window title");
+        }
+
+        var headerLines = Lines(capture.HeaderText).Take(18).ToList();
+        for (var lineIndex = 0; lineIndex < headerLines.Count; lineIndex++)
+        {
+            var line = headerLines[lineIndex];
+            var hasExchange = AnyExchange.IsMatch(line);
+            var tokens = Tokens(line).ToList();
+            for (var tokenIndex = 0; tokenIndex < tokens.Count; tokenIndex++)
+            {
+                if (hasExchange)
+                {
+                    Add(tokens[tokenIndex], .95 - Math.Min(.05, tokenIndex * .006), "exchange row");
+                    continue;
+                }
+                if (!isFinanceApp || lineIndex > 9) continue;
+                var positionPenalty = Math.Min(.13, lineIndex * .012 + tokenIndex * .004);
+                Add(tokens[tokenIndex], .925 - positionPenalty, capture.ProcessName.Contains("TradingView", StringComparison.OrdinalIgnoreCase) ? "TradingView header" : "chart header");
+            }
+        }
+
+        if (isFinanceApp && !string.IsNullOrWhiteSpace(capture.FullText))
+        {
+            var repeated = Tokens(capture.FullText)
+                .Select(Normalize)
+                .Where(ticker => ticker.Length >= 3 && !PlainTokenStopWords.Contains(ticker) && _index.ContainsKey(ticker))
+                .GroupBy(ticker => ticker, StringComparer.OrdinalIgnoreCase);
+            foreach (var group in repeated)
+            {
+                if (group.Count() < 2) continue;
+                Add(group.Key, Math.Min(.84, .70 + group.Count() * .035), "repeated chart text");
+            }
+        }
+
+        return scores
+            .Select(item => new TickerCandidate(item.Key, item.Value.Score, item.Value.Reason, _index[item.Key].Title))
+            .OrderByDescending(item => item.Confidence)
+            .ThenByDescending(item => item.Ticker.Length)
+            .ThenBy(item => item.Ticker)
+            .ToList();
+    }
+
+    public List<TickerCandidate> Detect(string text, string windowTitle) =>
+        Detect(new OcrCapture("", text, windowTitle, "", "test"));
+
+    public void ReplaceSecIndex(IEnumerable<TickerEntry> entries)
+    {
+        foreach (var item in entries) _index[item.Ticker] = item;
+    }
+
+    private static IEnumerable<string> Lines(string text) =>
+        text.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private static IEnumerable<string> Tokens(string text)
+    {
+        var upper = text.ToUpperInvariant();
+        foreach (Match match in Token.Matches(upper)) yield return match.Groups[1].Value;
+    }
+
+    private void LoadBundledIndex()
     {
         var seed = Path.Combine(AppContext.BaseDirectory, "data", "us-tickers-seed.json");
         if (!File.Exists(seed)) return;
@@ -20,42 +141,6 @@ public sealed class TickerDetector
             var ticker = Normalize(item.GetProperty("ticker").GetString());
             if (ticker.Length > 0) _index[ticker] = new(ticker, item.TryGetProperty("cik", out var cik) ? cik.GetInt64() : 0, item.GetProperty("title").GetString() ?? ticker);
         }
-        LoadCachedSecIndex();
-    }
-
-    public IReadOnlyDictionary<string, TickerEntry> Index => _index;
-    public static string Normalize(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return "";
-        var ticker = Regex.Replace(value.Trim().ToUpperInvariant(), @"^(NASDAQ|NYSE|NYSEARCA|AMEX|OTC):", "").TrimStart('$');
-        return Regex.IsMatch(ticker, @"^[A-Z][A-Z0-9.\-]{0,9}$") ? ticker : "";
-    }
-
-    public List<TickerCandidate> Detect(string text, string windowTitle)
-    {
-        var combined = (windowTitle + "\n" + text).ToUpperInvariant();
-        var scores = new Dictionary<string, (double Score, string Reason)>();
-        void Add(string value, double score, string reason)
-        {
-            var ticker = Normalize(value);
-            if (_index.ContainsKey(ticker) && (!scores.TryGetValue(ticker, out var prior) || prior.Score < score)) scores[ticker] = (score, reason);
-        }
-        foreach (Match m in Cashtag.Matches(combined)) Add(m.Groups[1].Value, 1, "cashtag");
-        foreach (Match m in Exchange.Matches(combined)) Add(m.Groups[1].Value, .98, "exchange label");
-        var financeTitle = Regex.IsMatch(windowTitle, "TradingView|MarketWatch|Bloomberg|Yahoo Finance", RegexOptions.IgnoreCase);
-        foreach (Match m in Token.Matches(windowTitle.ToUpperInvariant())) Add(m.Groups[1].Value, financeTitle ? .92 : .78, "window title");
-        var context = Regex.IsMatch(combined, @"\b(TRADINGVIEW|NASDAQ|NYSE|AMEX|MARKETWATCH|BLOOMBERG|CHART|VOLUME|SHARES|STOCK)\b");
-        foreach (var group in Token.Matches(combined).Cast<Match>().Select(m => Normalize(m.Groups[1].Value)).Where(_index.ContainsKey).GroupBy(x => x))
-        {
-            var score = group.Count() >= 2 && context ? .84 : context && group.Key.Length >= 3 ? .72 : group.Count() >= 2 && group.Key.Length >= 3 ? .68 : 0;
-            if (score > 0) Add(group.Key, score, "screen text");
-        }
-        return scores.Select(x => new TickerCandidate(x.Key, x.Value.Score, x.Value.Reason, _index[x.Key].Title)).OrderByDescending(x => x.Confidence).ThenBy(x => x.Ticker).ToList();
-    }
-
-    public void ReplaceSecIndex(IEnumerable<TickerEntry> entries)
-    {
-        foreach (var item in entries) _index[item.Ticker] = item;
     }
 
     private void LoadCachedSecIndex()
@@ -71,6 +156,6 @@ public sealed class TickerDetector
                 if (ticker.Length > 0) _index[ticker] = new(ticker, item.GetProperty("cik").GetInt64(), item.GetProperty("title").GetString() ?? ticker);
             }
         }
-        catch { }
+        catch (Exception ex) { AppLog.Write("Ticker", "Cached SEC ticker index could not be loaded", ex); }
     }
 }
