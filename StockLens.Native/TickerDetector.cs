@@ -65,14 +65,15 @@ public sealed class TickerDetector
         }
 
         AddExplicit(capture.WindowTitle, 1, 1, "window title");
-        AddExplicit(capture.HeaderText, .99, .99, "chart header");
-        AddExplicit(capture.FullText, .96, .96, "screen");
-
         if (isFinanceApp)
         {
             var titleTokens = Tokens(capture.WindowTitle).ToList();
-            for (var i = 0; i < titleTokens.Count; i++) Add(titleTokens[i], .965 - Math.Min(.08, i * .008), "finance window title");
+            // A leading symbol in a finance window title also supports short tickers.
+            if (titleTokens.Count > 0) Add(titleTokens[0], .98, "finance window title", true);
         }
+        if (scores.Count > 0) return Ranked();
+
+        AddExplicit(capture.HeaderText, .99, .99, "chart header");
 
         var headerLines = Lines(capture.HeaderText).Take(18).ToList();
         for (var lineIndex = 0; lineIndex < headerLines.Count; lineIndex++)
@@ -84,14 +85,19 @@ public sealed class TickerDetector
             {
                 if (hasExchange)
                 {
-                    Add(tokens[tokenIndex], .95 - Math.Min(.05, tokenIndex * .006), "exchange row");
+                    Add(tokens[tokenIndex], .95 - Math.Min(.05, tokenIndex * .006), "exchange row", tokenIndex == 0);
                     continue;
                 }
                 if (!isFinanceApp || lineIndex > 9) continue;
                 var positionPenalty = Math.Min(.13, lineIndex * .012 + tokenIndex * .004);
-                Add(tokens[tokenIndex], .925 - positionPenalty, capture.ProcessName.Contains("TradingView", StringComparison.OrdinalIgnoreCase) ? "TradingView header" : "chart header");
+                var adjacentExchange = tokens.Count == 1 && lineIndex + 1 < headerLines.Count && AnyExchange.IsMatch(headerLines[lineIndex + 1]);
+                Add(tokens[tokenIndex], .925 - positionPenalty, capture.ProcessName.Contains("TradingView", StringComparison.OrdinalIgnoreCase) ? "TradingView header" : "chart header", adjacentExchange);
             }
         }
+
+        // Full-window mentions are fallback evidence and cannot override a chart identity.
+        if (scores.Count > 0) return Ranked();
+        AddExplicit(capture.FullText, .82, .82, "screen");
 
         if (isFinanceApp && !string.IsNullOrWhiteSpace(capture.FullText))
         {
@@ -106,7 +112,9 @@ public sealed class TickerDetector
             }
         }
 
-        return scores
+        return Ranked();
+
+        List<TickerCandidate> Ranked() => scores
             .Select(item => new TickerCandidate(item.Key, item.Value.Score, item.Value.Reason, _index[item.Key].Title))
             .OrderByDescending(item => item.Confidence)
             .ThenByDescending(item => item.Ticker.Length)

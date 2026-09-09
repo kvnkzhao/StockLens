@@ -21,8 +21,9 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _fetchCancellation;
     private bool _paused, _manual, _scanBusy;
     private string _currentTicker = "";
-    private int _scanCycle, _fetchVersion;
-    private DateTimeOffset _lastFetch = DateTimeOffset.MinValue;
+    private int _scanCycle;
+    private readonly RefreshGate _refreshGate = new();
+    private string _displayedTicker = "";
 
     public MainWindow(SettingsService settingsService, AppSettings settings)
     {
@@ -77,7 +78,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void ScanTimer_Tick(object? sender, EventArgs e) => await ScanOnceAsync();
+    private async void ScanTimer_Tick(object? sender, EventArgs e)
+    {
+        // Manual selection and Pause affect OCR, not the freshness of the selected stock.
+        if (!_closing.IsCancellationRequested && _refreshGate.IsDue(_currentTicker, DateTimeOffset.UtcNow))
+            _ = FetchAsync(_currentTicker);
+        await ScanOnceAsync();
+    }
 
     private async Task ScanOnceAsync(bool force = false)
     {
@@ -99,23 +106,28 @@ public partial class MainWindow : Window
             PruneDetections();
             if (candidates.Count == 0)
             {
+                _recentDetections.Clear();
                 DetectionText.Text = $"Scanning {FriendlyAppName(capture)} · no reliable ticker yet";
                 return;
             }
 
             var best = candidates[0];
-            var ambiguous = candidates.Count > 1 && best.Confidence < .95 && best.Confidence - candidates[1].Confidence < .06;
+            var ambiguous = candidates.Count > 1 && best.Confidence - candidates[1].Confidence < .06;
             if (ambiguous)
             {
+                _recentDetections.Clear();
                 DetectionText.Text = $"Ignoring an uncertain read: {best.Ticker} or {candidates[1].Ticker} · keeping {_currentTicker.DefaultIfEmpty("current symbol")}";
                 return;
             }
             if (best.Confidence < .80)
             {
+                _recentDetections.Clear();
                 DetectionText.Text = $"Possible {best.Ticker} in {FriendlyAppName(capture)}, but confidence is too low ({best.Confidence:P0})";
                 return;
             }
 
+            if (_recentDetections.Count > 0 && _recentDetections[^1].Ticker != best.Ticker)
+                _recentDetections.Clear();
             _recentDetections.Add(new DetectionObservation(best.Ticker, best.Confidence, DateTimeOffset.UtcNow));
             var confirmations = _recentDetections.Count(item => item.Ticker.Equals(best.Ticker, StringComparison.OrdinalIgnoreCase));
             DetectionText.Text = $"{best.Ticker} · {best.Reason} · {confirmations}/2 checks · {capture.CaptureMethod}";
@@ -123,7 +135,6 @@ public partial class MainWindow : Window
 
             if (best.Ticker == _currentTicker)
             {
-                if (DateTimeOffset.UtcNow - _lastFetch > TimeSpan.FromSeconds(_settings.RefreshIntervalSeconds)) _ = FetchAsync(_currentTicker);
                 return;
             }
             if (confirmations >= 2)
@@ -160,7 +171,7 @@ public partial class MainWindow : Window
         _currentTicker = ticker;
         _recentDetections.Clear();
         TickerText.Text = ticker;
-        CompanyText.Text = "Loading market data…";
+        if (_displayedTicker != ticker) CompanyText.Text = "Loading market data…";
         SetScanState(manual ? "MANUAL" : "SCANNING", manual ? ScanVisualState.Manual : ScanVisualState.Active);
         _ = FetchAsync(ticker);
         return Task.CompletedTask;
@@ -169,28 +180,31 @@ public partial class MainWindow : Window
     private async Task FetchAsync(string ticker)
     {
         ticker = TickerDetector.Normalize(ticker);
-        if (ticker.Length == 0) return;
-        var version = ++_fetchVersion;
+        if (ticker.Length == 0 || _closing.IsCancellationRequested || !_refreshGate.TryBegin(ticker, out var version)) return;
         _fetchCancellation?.Cancel();
         _fetchCancellation?.Dispose();
         _fetchCancellation = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
         var token = _fetchCancellation.Token;
-        ShowLoading(ticker);
+        if (_displayedTicker == ticker) FooterStatus.Text = $"Refreshing {ticker}…";
+        else ShowLoading(ticker);
+        var nextDelay = TimeSpan.FromSeconds(30);
         try
         {
             var bundle = await _market.FetchAsync(ticker, _settings, token);
-            if (version != _fetchVersion || ticker != _currentTicker) return;
+            if (token.IsCancellationRequested || !_refreshGate.IsCurrent(version) || ticker != _currentTicker) return;
             Render(bundle);
-            _lastFetch = DateTimeOffset.UtcNow;
+            _displayedTicker = ticker;
+            nextDelay = TimeSpan.FromSeconds(Math.Clamp(_settings.RefreshIntervalSeconds, 10, 3600));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (version != _fetchVersion) return;
+            if (!_refreshGate.IsCurrent(version)) return;
             ShowError(SummaryPanel, "StockLens", ex.Message);
             FooterStatus.Text = "Could not load market data";
             AppLog.Write("Market", $"Could not load {ticker}", ex);
         }
+        finally { _refreshGate.Complete(version, DateTimeOffset.UtcNow, nextDelay); }
     }
 
     private void RenderWelcome()
