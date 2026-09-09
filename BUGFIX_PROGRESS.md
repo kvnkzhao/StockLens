@@ -40,4 +40,10 @@ Implemented R6 (AI accounting), R11 (provider status/scope) and R12 (linked cita
 - Persist the source catalogue with each summary, validate source IDs and add clickable title/date references to each bullet. Open only HTTP(S) sources.
 - Bump app, manifest, installer and workflow outputs to 1.1.1; run CI for test-only changes and retain test results.
 
-Validation: 32 core cases passed locally on 9 September 2026. Final Windows CI is pending. Interactive Windows UI/OCR and paid provider integration checks require the target environment and credentials; no paid requests were made during these fixes.
+Validation: 32 core cases passed locally on 9 September 2026. The full Windows run for code commit `68d9940b1d80703295fa045e3176010001488fa0` passed **33 tests, zero failures**, built with zero warnings/errors, and produced the 1.1.1 installer, portable ZIP and SHA-256 checksums:
+
+https://github.com/kvnkzhao/StockLens/actions/runs/34352012344
+
+The package is the `StockLens-Native-1.1.1` artifact (ID `10104184558`). The final documentation-only commit does not change tested application code.
+
+Interactive Windows UI/OCR and paid provider integration checks require the target environment and credentials; no paid requests were made during these fixes.
