@@ -21,8 +21,9 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _fetchCancellation;
     private bool _paused, _manual, _scanBusy;
     private string _currentTicker = "";
-    private int _scanCycle, _fetchVersion;
-    private DateTimeOffset _lastFetch = DateTimeOffset.MinValue;
+    private int _scanCycle;
+    private readonly RefreshGate _refreshGate = new();
+    private string _displayedTicker = "";
 
     public MainWindow(SettingsService settingsService, AppSettings settings)
     {
@@ -77,7 +78,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void ScanTimer_Tick(object? sender, EventArgs e) => await ScanOnceAsync();
+    private async void ScanTimer_Tick(object? sender, EventArgs e)
+    {
+        // Manual selection and Pause affect OCR, not the freshness of the selected stock.
+        if (!_closing.IsCancellationRequested && _refreshGate.IsDue(_currentTicker, DateTimeOffset.UtcNow))
+            _ = FetchAsync(_currentTicker);
+        await ScanOnceAsync();
+    }
 
     private async Task ScanOnceAsync(bool force = false)
     {
@@ -99,23 +106,28 @@ public partial class MainWindow : Window
             PruneDetections();
             if (candidates.Count == 0)
             {
+                _recentDetections.Clear();
                 DetectionText.Text = $"Scanning {FriendlyAppName(capture)} · no reliable ticker yet";
                 return;
             }
 
             var best = candidates[0];
-            var ambiguous = candidates.Count > 1 && best.Confidence < .95 && best.Confidence - candidates[1].Confidence < .06;
+            var ambiguous = candidates.Count > 1 && best.Confidence - candidates[1].Confidence < .06;
             if (ambiguous)
             {
+                _recentDetections.Clear();
                 DetectionText.Text = $"Ignoring an uncertain read: {best.Ticker} or {candidates[1].Ticker} · keeping {_currentTicker.DefaultIfEmpty("current symbol")}";
                 return;
             }
             if (best.Confidence < .80)
             {
+                _recentDetections.Clear();
                 DetectionText.Text = $"Possible {best.Ticker} in {FriendlyAppName(capture)}, but confidence is too low ({best.Confidence:P0})";
                 return;
             }
 
+            if (_recentDetections.Count > 0 && _recentDetections[^1].Ticker != best.Ticker)
+                _recentDetections.Clear();
             _recentDetections.Add(new DetectionObservation(best.Ticker, best.Confidence, DateTimeOffset.UtcNow));
             var confirmations = _recentDetections.Count(item => item.Ticker.Equals(best.Ticker, StringComparison.OrdinalIgnoreCase));
             DetectionText.Text = $"{best.Ticker} · {best.Reason} · {confirmations}/2 checks · {capture.CaptureMethod}";
@@ -123,7 +135,6 @@ public partial class MainWindow : Window
 
             if (best.Ticker == _currentTicker)
             {
-                if (DateTimeOffset.UtcNow - _lastFetch > TimeSpan.FromSeconds(_settings.RefreshIntervalSeconds)) _ = FetchAsync(_currentTicker);
                 return;
             }
             if (confirmations >= 2)
@@ -160,7 +171,7 @@ public partial class MainWindow : Window
         _currentTicker = ticker;
         _recentDetections.Clear();
         TickerText.Text = ticker;
-        CompanyText.Text = "Loading market data…";
+        if (_displayedTicker != ticker) CompanyText.Text = "Loading market data…";
         SetScanState(manual ? "MANUAL" : "SCANNING", manual ? ScanVisualState.Manual : ScanVisualState.Active);
         _ = FetchAsync(ticker);
         return Task.CompletedTask;
@@ -169,28 +180,31 @@ public partial class MainWindow : Window
     private async Task FetchAsync(string ticker)
     {
         ticker = TickerDetector.Normalize(ticker);
-        if (ticker.Length == 0) return;
-        var version = ++_fetchVersion;
+        if (ticker.Length == 0 || _closing.IsCancellationRequested || !_refreshGate.TryBegin(ticker, out var version)) return;
         _fetchCancellation?.Cancel();
         _fetchCancellation?.Dispose();
         _fetchCancellation = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
         var token = _fetchCancellation.Token;
-        ShowLoading(ticker);
+        if (_displayedTicker == ticker) FooterStatus.Text = $"Refreshing {ticker}…";
+        else ShowLoading(ticker);
+        var nextDelay = TimeSpan.FromSeconds(30);
         try
         {
             var bundle = await _market.FetchAsync(ticker, _settings, token);
-            if (version != _fetchVersion || ticker != _currentTicker) return;
+            if (token.IsCancellationRequested || !_refreshGate.IsCurrent(version) || ticker != _currentTicker) return;
             Render(bundle);
-            _lastFetch = DateTimeOffset.UtcNow;
+            _displayedTicker = ticker;
+            nextDelay = TimeSpan.FromSeconds(Math.Clamp(_settings.RefreshIntervalSeconds, 10, 3600));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (version != _fetchVersion) return;
+            if (!_refreshGate.IsCurrent(version)) return;
             ShowError(SummaryPanel, "StockLens", ex.Message);
             FooterStatus.Text = "Could not load market data";
             AppLog.Write("Market", $"Could not load {ticker}", ex);
         }
+        finally { _refreshGate.Complete(version, DateTimeOffset.UtcNow, nextDelay); }
     }
 
     private void RenderWelcome()
@@ -209,7 +223,7 @@ public partial class MainWindow : Window
         foreach (var panel in Panels()) panel.Children.Clear();
         TickerText.Text = bundle.Ticker;
         CompanyText.Text = bundle.CompanyName;
-        var errors = bundle.Errors.ToDictionary(item => item.Provider, item => item.Message);
+        var errors = bundle.Errors.GroupBy(item => item.Provider).ToDictionary(group => group.Key, group => string.Join("\n", group.Select(item => item.Message).Distinct()));
         RenderSummary(bundle, errors);
         if (errors.TryGetValue("X", out var xError)) ShowError(XPanel, "X", xError);
         foreach (var post in bundle.XPosts) AddCard(XPanel, post.DisplayName, $"@{post.Username} · {Compact(post.Followers)} followers · influence {post.InfluenceScore}/100\n{post.Classification}", post.Text, post.Category, post.Url);
@@ -219,12 +233,13 @@ public partial class MainWindow : Window
         if (bundle.News.Count == 0 && !errors.ContainsKey("Benzinga")) AddEmpty(NewsPanel, "No recent headlines returned");
         if (errors.TryGetValue("SEC", out var secError)) ShowError(SecPanel, "SEC", secError);
         AddHeading(SecPanel, "Insider purchases and sales");
-        foreach (var insider in bundle.Insiders) AddCard(SecPanel, insider.Owner, $"{Compact(insider.Shares)} shares at USD ${insider.PricePerShare:N2} · approx. ${insider.EstimatedValue:N0} · {insider.Date}", "", insider.Transaction, insider.Url, insider.Transaction == "Purchase" ? "#226A55" : "#7A3547");
+        foreach (var insider in bundle.Insiders) AddCard(SecPanel, insider.Owner, MarketFormatting.InsiderDetails(insider), insider.Notes, insider.Transaction, insider.Url, insider.Transaction == "Purchase" ? "#226A55" : "#7A3547");
         AddHeading(SecPanel, "Recent filings");
         foreach (var filing in bundle.Filings) AddCard(SecPanel, string.IsNullOrWhiteSpace(filing.Description) ? "SEC filing" : filing.Description, $"Filed {filing.FilingDate} · report {filing.ReportDate}", filing.Excerpt, filing.Form, filing.Url, "#524889");
         foreach (var rating in bundle.Ratings) AddCard(RatingsPanel, string.IsNullOrWhiteSpace(rating.Analyst) ? rating.Firm : $"{rating.Firm} — {rating.Analyst}", $"{rating.RatingPrior} → {rating.RatingCurrent} · target ${rating.PricePrior} → ${rating.PriceCurrent} · {rating.Date}", "", rating.Action, rating.Url, rating.Action == "Upgrades" ? "#226A55" : "#7A3547");
         FooterStatus.Text = $"Updated {bundle.GeneratedAt.ToLocalTime():dd MMM, h:mm tt}";
-        UsageText.Text = $"AI ${bundle.AiUsage.EstimatedUsd:N2}/${bundle.AiUsage.MonthlyLimit:N0} · X ${bundle.XUsage.EstimatedUsd:N2}/${bundle.XUsage.MonthlyLimit:N0}";
+        var aiUsage = bundle.AiUsage.HasEstimate ? $"AI ~${bundle.AiUsage.EstimatedUsd:N2}/${bundle.AiUsage.MonthlyLimit:N0}" : "AI usage unavailable";
+        UsageText.Text = $"{aiUsage} · X ~${bundle.XUsage.EstimatedUsd:N2}/${bundle.XUsage.MonthlyLimit:N0}";
     }
 
     private void RenderSummary(MarketBundle bundle, Dictionary<string, string> errors)
@@ -246,7 +261,18 @@ public partial class MainWindow : Window
         {
             if (bullets.Count == 0) return;
             AddHeading(SummaryPanel, heading);
-            foreach (var bullet in bullets) AddCard(SummaryPanel, bullet.Text, "Sources: " + string.Join(", ", bullet.SourceIds));
+            foreach (var bullet in bullets)
+            {
+                var card = AddCard(SummaryPanel, bullet.Text);
+                foreach (var id in bullet.SourceIds.Distinct())
+                {
+                    var source = result.Sources.FirstOrDefault(item => item.Id == id);
+                    if (source is null) continue;
+                    var label = $"{id} · {source.Title} · {FormatDate(source.Date)}";
+                    if (MarketFormatting.SourceUrl(source.Url).Length > 0) AddSourceButton(card, label, source.Url);
+                    else card.Children.Add(new TextBlock { Text = label + " (link unavailable)", TextWrapping = TextWrapping.Wrap, FontSize = 10, Foreground = ResourceBrush("MutedBrush", "#71839B"), Margin = new Thickness(0, 8, 0, 0) });
+                }
+            }
         }
     }
 
@@ -277,7 +303,7 @@ public partial class MainWindow : Window
         });
     }
 
-    private static void AddCard(Panel panel, string title, string metadata = "", string body = "", string badge = "", string url = "", string badgeColor = "#255B49")
+    private static StackPanel AddCard(Panel panel, string title, string metadata = "", string body = "", string badge = "", string url = "", string badgeColor = "#255B49")
     {
         var stack = new StackPanel();
         if (!string.IsNullOrWhiteSpace(badge))
@@ -288,12 +314,7 @@ public partial class MainWindow : Window
         stack.Children.Add(new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = ResourceBrush("TextBrush", "#F3F7FC") });
         if (!string.IsNullOrWhiteSpace(metadata)) stack.Children.Add(new TextBlock { Text = metadata, TextWrapping = TextWrapping.Wrap, FontSize = 10, Foreground = ResourceBrush("MutedBrush", "#71839B"), Margin = new Thickness(0, 5, 0, 0) });
         if (!string.IsNullOrWhiteSpace(body)) stack.Children.Add(new TextBlock { Text = body, TextWrapping = TextWrapping.Wrap, FontSize = 11, Foreground = ResourceBrush("SecondaryTextBrush", "#B2C0D1"), LineHeight = 17, Margin = new Thickness(0, 9, 0, 0) });
-        if (!string.IsNullOrWhiteSpace(url))
-        {
-            var button = new Button { Content = "Open source  ›", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(-3, 9, 0, -3), Tag = url, Style = Application.Current.TryFindResource("GhostButtonStyle") as Style };
-            button.Click += (_, _) => Process.Start(new ProcessStartInfo((string)button.Tag) { UseShellExecute = true });
-            stack.Children.Add(button);
-        }
+        if (MarketFormatting.SourceUrl(url).Length > 0) AddSourceButton(stack, "Open source  ›", url);
         panel.Children.Add(new Border
         {
             Background = ResourceBrush("SurfaceBrush", "#0E1726"),
@@ -304,6 +325,29 @@ public partial class MainWindow : Window
             Padding = new Thickness(14, 12, 14, 12),
             Child = stack
         });
+        return stack;
+    }
+
+    private static void AddSourceButton(Panel panel, string label, string url)
+    {
+        var safeUrl = MarketFormatting.SourceUrl(url);
+        if (safeUrl.Length == 0) return;
+        var button = new Button
+        {
+            Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap },
+            HorizontalContentAlignment = HorizontalAlignment.Left, Margin = new Thickness(-3, 9, 0, -3),
+            ToolTip = safeUrl, Style = Application.Current.TryFindResource("GhostButtonStyle") as Style
+        };
+        button.Click += (_, _) =>
+        {
+            try { Process.Start(new ProcessStartInfo(safeUrl) { UseShellExecute = true }); }
+            catch (Exception ex)
+            {
+                AppLog.Write("Source", "Could not open source link", ex);
+                MessageBox.Show("Could not open the source in your browser.", "StockLens", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        };
+        panel.Children.Add(button);
     }
 
     private void SetScanState(string text, ScanVisualState state)

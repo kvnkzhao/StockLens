@@ -28,6 +28,7 @@ public partial class App : Application
         }
 
         MainWindow = new MainWindow(settingsService, settings);
+        ShutdownMode = ShutdownMode.OnMainWindowClose;
         MainWindow.Show();
     }
 }
