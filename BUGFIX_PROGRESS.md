@@ -14,6 +14,18 @@ Implemented R1 (refresh cancellation), R2 (first-run shutdown), R4 (chart eviden
 - Made full-window OCR evidence a fallback and required consecutive, unambiguous detections.
 - Added regression tests for the gate and ticker selection.
 
-Remaining: SEC raw XML/status handling and nullable values; X provenance; AI response accounting, provider status and linked citations; versioning and Windows build validation.
+Checkpoint 1 also passed the full Windows workflow: https://github.com/kvnkzhao/StockLens/actions/runs/34349960693
 
-Validation: 14 core regression cases passed locally on 9 September 2026; Windows CI and native UI checks remain pending.
+## Checkpoint 2
+
+Implemented R3 (raw ownership XML), R5 (X filtering and provenance), R7 (SEC error cache), and R10 (unknown insider amounts).
+
+- Resolve transformed SEC ownership URLs to raw XML, check HTTP status, handle Form 4 amendments and report partial failures.
+- Ignore legacy excerpt caches and never cache blocked HTTP responses.
+- Preserve unknown shares/prices/values as null, retain transaction footnotes, and display unavailable values clearly.
+- Exclude parody accounts; verified accounts must still meet the follower threshold unless in the curated catalogue. Preserve self-declared role provenance in AI inputs.
+- Propagate cancellation and safely combine multiple provider errors in the interface.
+
+Validation: 21 core cases passed locally on 9 September 2026. Tests cover mocked provider responses, XML amounts, cache recovery, X filters, refresh gating and ticker detection.
+
+Remaining: R6 (AI accounting), R11 (provider status/scope), R12 (linked citations); version 1.1.1 packaging and final Windows CI. Interactive Windows UI and paid provider checks require the target environment and credentials.

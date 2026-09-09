@@ -9,11 +9,13 @@ namespace StockLens;
 public sealed class SummaryService
 {
     private readonly HttpClient _http;
+    private readonly string _rootPath;
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true, WriteIndented = true };
-    private static string CacheDirectory => Path.Combine(SettingsService.RootPath, "cache", "native-summaries");
-    private static string UsagePath => Path.Combine(SettingsService.RootPath, "native-openai-usage.json");
+    private string CacheDirectory => Path.Combine(_rootPath, "cache", "native-summaries");
+    private string UsagePath => Path.Combine(_rootPath, "native-openai-usage.json");
 
-    public SummaryService(HttpClient http) => _http = http;
+    public SummaryService(HttpClient http) : this(http, SettingsService.RootPath) { }
+    internal SummaryService(HttpClient http, string rootPath) { _http = http; _rootPath = rootPath; }
 
     public async Task<AiSummaryResult> SummarizeAsync(MarketBundle bundle, AppSettings settings, CancellationToken token)
     {
@@ -113,16 +115,16 @@ public sealed class SummaryService
     private static SourceBundle BuildSourceBundle(MarketBundle bundle)
     {
         var sources = new List<SummarySource>();
-        var i = 0; foreach (var x in bundle.XPosts.Take(10)) sources.Add(new($"X{++i}", "influential_x_post", new { date = x.CreatedAt, author = x.DisplayName, role = x.Category, text = x.Text }));
+        var i = 0; foreach (var x in bundle.XPosts.Take(10)) sources.Add(new($"X{++i}", "influential_x_post", new { date = x.CreatedAt, author = x.DisplayName, username = x.Username, role = x.Trusted ? x.Category : $"Self-described {x.Category}", role_basis = x.Classification, trusted_catalogue = x.Trusted, followers = x.Followers, text = x.Text }));
         i = 0; foreach (var x in bundle.News.Take(10)) sources.Add(new($"N{++i}", "major_news", new { date = x.CreatedAt, publisher = x.Author, title = x.Title, text = x.Summary }));
         i = 0; foreach (var x in bundle.Filings.Take(8)) sources.Add(new($"SEC{++i}", "sec_filing", new { form = x.Form, filing_date = x.FilingDate, report_date = x.ReportDate, description = x.Description, excerpt = x.Excerpt }));
-        i = 0; foreach (var x in bundle.Insiders.Take(10)) sources.Add(new($"INS{++i}", "insider_trade", new { date = x.Date, owner = x.Owner, transaction = x.Transaction, shares = x.Shares, price_per_share = x.PricePerShare, estimated_value = x.EstimatedValue }));
+        i = 0; foreach (var x in bundle.Insiders.Take(10)) sources.Add(new($"INS{++i}", "insider_trade", new { date = x.Date, owner = x.Owner, transaction = x.Transaction, shares = x.Shares, price_per_share = x.PricePerShare, estimated_value = x.EstimatedValue, notes = x.Notes }));
         i = 0; foreach (var x in bundle.Ratings.Take(10)) sources.Add(new($"A{++i}", "analyst_rating", new { date = x.Date, action = x.Action, firm = x.Firm, analyst = x.Analyst, prior_rating = x.RatingPrior, current_rating = x.RatingCurrent, prior_target = x.PricePrior, current_target = x.PriceCurrent }));
         if (sources.Count == 0) throw new InvalidOperationException("No collected market text is available to summarize.");
         return new(bundle.Ticker, bundle.CompanyName, sources);
     }
 
-    private static UsageState LoadUsage()
+    private UsageState LoadUsage()
     {
         var month = DateTime.UtcNow.ToString("yyyy-MM");
         try
@@ -133,7 +135,7 @@ public sealed class SummaryService
         catch { }
         return new() { Month = month };
     }
-    private static void SaveUsage(UsageState state) => File.WriteAllText(UsagePath, JsonSerializer.Serialize(state, JsonOptions));
+    private void SaveUsage(UsageState state) => File.WriteAllText(UsagePath, JsonSerializer.Serialize(state, JsonOptions));
     private sealed class UsageState { public string Month { get; set; } = ""; public double EstimatedUsd { get; set; } public int InputTokens { get; set; } public int OutputTokens { get; set; } public int Requests { get; set; } }
     private sealed record SourceBundle(string Ticker, string Company, List<SummarySource> Sources);
     private sealed record SummarySource(string Id, string Type, object Data);

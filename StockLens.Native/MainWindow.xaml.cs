@@ -223,7 +223,7 @@ public partial class MainWindow : Window
         foreach (var panel in Panels()) panel.Children.Clear();
         TickerText.Text = bundle.Ticker;
         CompanyText.Text = bundle.CompanyName;
-        var errors = bundle.Errors.ToDictionary(item => item.Provider, item => item.Message);
+        var errors = bundle.Errors.GroupBy(item => item.Provider).ToDictionary(group => group.Key, group => string.Join("\n", group.Select(item => item.Message).Distinct()));
         RenderSummary(bundle, errors);
         if (errors.TryGetValue("X", out var xError)) ShowError(XPanel, "X", xError);
         foreach (var post in bundle.XPosts) AddCard(XPanel, post.DisplayName, $"@{post.Username} · {Compact(post.Followers)} followers · influence {post.InfluenceScore}/100\n{post.Classification}", post.Text, post.Category, post.Url);
@@ -233,7 +233,7 @@ public partial class MainWindow : Window
         if (bundle.News.Count == 0 && !errors.ContainsKey("Benzinga")) AddEmpty(NewsPanel, "No recent headlines returned");
         if (errors.TryGetValue("SEC", out var secError)) ShowError(SecPanel, "SEC", secError);
         AddHeading(SecPanel, "Insider purchases and sales");
-        foreach (var insider in bundle.Insiders) AddCard(SecPanel, insider.Owner, $"{Compact(insider.Shares)} shares at USD ${insider.PricePerShare:N2} · approx. ${insider.EstimatedValue:N0} · {insider.Date}", "", insider.Transaction, insider.Url, insider.Transaction == "Purchase" ? "#226A55" : "#7A3547");
+        foreach (var insider in bundle.Insiders) AddCard(SecPanel, insider.Owner, MarketFormatting.InsiderDetails(insider), insider.Notes, insider.Transaction, insider.Url, insider.Transaction == "Purchase" ? "#226A55" : "#7A3547");
         AddHeading(SecPanel, "Recent filings");
         foreach (var filing in bundle.Filings) AddCard(SecPanel, string.IsNullOrWhiteSpace(filing.Description) ? "SEC filing" : filing.Description, $"Filed {filing.FilingDate} · report {filing.ReportDate}", filing.Excerpt, filing.Form, filing.Url, "#524889");
         foreach (var rating in bundle.Ratings) AddCard(RatingsPanel, string.IsNullOrWhiteSpace(rating.Analyst) ? rating.Firm : $"{rating.Firm} — {rating.Analyst}", $"{rating.RatingPrior} → {rating.RatingCurrent} · target ${rating.PricePrior} → ${rating.PriceCurrent} · {rating.Date}", "", rating.Action, rating.Url, rating.Action == "Upgrades" ? "#226A55" : "#7A3547");

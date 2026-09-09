@@ -32,7 +32,7 @@ public sealed record ProviderError(string Provider, string Message);
 public sealed record XPost(string Text, string CreatedAt, string Username, string DisplayName, string Category, int InfluenceScore, long Followers, bool Trusted, string Classification, string Url);
 public sealed record NewsItem(string Title, string Summary, string Author, string CreatedAt, string Url);
 public sealed record FilingItem(string Form, string FilingDate, string ReportDate, string Description, string Accession, string Url, string Excerpt);
-public sealed record InsiderItem(string Owner, string Transaction, string Date, double Shares, double PricePerShare, double EstimatedValue, string Url);
+public sealed record InsiderItem(string Owner, string Transaction, string Date, double? Shares, double? PricePerShare, double? EstimatedValue, string Url, string Notes = "");
 public sealed record RatingItem(string Date, string Action, string Firm, string Analyst, string RatingPrior, string RatingCurrent, string PricePrior, string PriceCurrent, string Url);
 public sealed record UsageInfo(double EstimatedUsd, double MonthlyLimit, string Month);
 
@@ -47,6 +47,7 @@ public sealed class MarketBundle
     public List<InsiderItem> Insiders { get; } = [];
     public List<RatingItem> Ratings { get; } = [];
     public List<ProviderError> Errors { get; } = [];
+    public void AddError(string provider, string message) { lock (Errors) Errors.Add(new(provider, message)); }
     public UsageInfo XUsage { get; set; } = new(0, 0, DateTime.UtcNow.ToString("yyyy-MM"));
     public UsageInfo AiUsage { get; set; } = new(0, 0, DateTime.UtcNow.ToString("yyyy-MM"));
     public AiSummaryResult? AiSummary { get; set; }

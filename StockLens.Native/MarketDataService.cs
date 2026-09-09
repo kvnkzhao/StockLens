@@ -9,11 +9,18 @@ namespace StockLens;
 
 public sealed class MarketDataService
 {
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(30) };
+    private readonly HttpClient _http;
+    private readonly string _rootPath;
     private readonly TickerDetector _detector;
     private readonly SummaryService _summary;
 
-    public MarketDataService(TickerDetector detector) { _detector = detector; _summary = new SummaryService(_http); }
+    public MarketDataService(TickerDetector detector) : this(detector, new HttpClient { Timeout = TimeSpan.FromSeconds(90) }, SettingsService.RootPath) { }
+    internal MarketDataService(TickerDetector detector, HttpClient http, string rootPath)
+    {
+        _detector = detector; _http = http; _rootPath = rootPath;
+        _summary = new SummaryService(_http, rootPath);
+        Directory.CreateDirectory(rootPath);
+    }
 
     public async Task<int> WarmupTickerIndexAsync(AppSettings settings, CancellationToken token)
     {
@@ -39,14 +46,15 @@ public sealed class MarketDataService
             try
             {
                 bundle.AiSummary = await _summary.SummarizeAsync(bundle, settings, token);
-                bundle.AiUsage = _summary.CurrentUsage(settings);
             }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
-                bundle.Errors.Add(new("OpenAI", ex.Message));
-                bundle.AiUsage = _summary.CurrentUsage(settings);
+                bundle.AddError("OpenAI", ex.Message);
             }
         }
+        bundle.AiUsage = _summary.CurrentUsage(settings);
+        bundle.GeneratedAt = DateTimeOffset.UtcNow;
         return bundle;
     }
 
@@ -54,7 +62,7 @@ public sealed class MarketDataService
     {
         if (string.IsNullOrWhiteSpace(settings.SecContactEmail))
         {
-            bundle.Errors.Add(new("SEC", "Add a contact email in Settings."));
+            bundle.AddError("SEC", "Add a contact email in Settings.");
             return;
         }
         try
@@ -80,31 +88,37 @@ public sealed class MarketDataService
                 var accession = accessions[i].GetString() ?? "";
                 var url = $"https://www.sec.gov/Archives/edgar/data/{company.Cik}/{accession.Replace("-", "")}/{documents[i].GetString()}";
                 var item = new FilingItem(form, filed[i].GetString() ?? "", reports[i].GetString() ?? "", descriptions[i].GetString() ?? "SEC filing", accession, url, "");
-                if (form == "4" && form4.Count < 6) form4.Add(item);
-                else if (form is not ("3" or "4" or "5") && bundle.Filings.Count < 20) bundle.Filings.Add(item);
+                if (form is "4" or "4/A" && form4.Count < 6) form4.Add(item);
+                else if (form is not ("3" or "3/A" or "4" or "4/A" or "5" or "5/A") && bundle.Filings.Count < 20) bundle.Filings.Add(item);
             }
             for (var i = 0; i < Math.Min(3, bundle.Filings.Count); i++)
             {
-                try { bundle.Filings[i] = bundle.Filings[i] with { Excerpt = await GetSecExcerptAsync(bundle.Filings[i], settings.SecContactEmail, token) }; } catch { }
+                try { bundle.Filings[i] = bundle.Filings[i] with { Excerpt = await GetSecExcerptAsync(bundle.Filings[i], settings.SecContactEmail, token) }; }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (Exception ex) { bundle.AddError("SEC", $"Excerpt unavailable for {bundle.Filings[i].Accession}: {ex.Message}"); }
             }
             foreach (var filing in form4)
             {
                 try
                 {
-                    using var formRequest = SecRequest(filing.Url, settings.SecContactEmail);
-                    var xml = await (await _http.SendAsync(formRequest, token)).Content.ReadAsStringAsync(token);
+                    using var formRequest = SecRequest(GetOwnershipDocumentUrl(filing.Url), settings.SecContactEmail);
+                    using var formResponse = await _http.SendAsync(formRequest, token);
+                    formResponse.EnsureSuccessStatusCode();
+                    var xml = await formResponse.Content.ReadAsStringAsync(token);
                     bundle.Insiders.AddRange(ParseForm4(xml, filing));
                 }
-                catch { }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (Exception ex) { bundle.AddError("SEC", $"Insider transactions unavailable for {filing.Accession}: {ex.Message}"); }
             }
             bundle.Insiders.Sort((a, b) => string.CompareOrdinal(b.Date, a.Date));
         }
-        catch (Exception ex) { bundle.Errors.Add(new("SEC", ex.Message)); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception ex) { bundle.AddError("SEC", ex.Message); }
     }
 
     private async Task RefreshSecIndexAsync(string email, CancellationToken token)
     {
-        var cache = Path.Combine(SettingsService.RootPath, "cache", "sec-company-tickers.json");
+        var cache = Path.Combine(_rootPath, "cache", "sec-company-tickers.json");
         if (File.Exists(cache) && DateTime.UtcNow - File.GetLastWriteTimeUtc(cache) < TimeSpan.FromHours(24)) return;
         using var request = SecRequest("https://www.sec.gov/files/company_tickers.json", email);
         using var response = await _http.SendAsync(request, token);
@@ -122,13 +136,18 @@ public sealed class MarketDataService
         _detector.ReplaceSecIndex(entries);
     }
 
-    private async Task<string> GetSecExcerptAsync(FilingItem filing, string email, CancellationToken token)
+    internal async Task<string> GetSecExcerptAsync(FilingItem filing, string email, CancellationToken token)
     {
-        var directory = Path.Combine(SettingsService.RootPath, "cache", "sec-excerpts"); Directory.CreateDirectory(directory);
+        // Ignore legacy cache entries, which may contain permanently cached HTTP error pages.
+        var directory = Path.Combine(_rootPath, "cache", "sec-excerpts-v2"); Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, Regex.Replace(filing.Accession, "[^A-Za-z0-9_-]", "") + ".txt");
         if (File.Exists(path)) return await File.ReadAllTextAsync(path, token);
         using var request = SecRequest(filing.Url, email);
-        var html = await (await _http.SendAsync(request, token)).Content.ReadAsStringAsync(token);
+        using var response = await _http.SendAsync(request, token);
+        response.EnsureSuccessStatusCode();
+        var html = await response.Content.ReadAsStringAsync(token);
+        if (Regex.IsMatch(html, @"(?is)<title>\s*SEC\.gov\s*\|\s*(Your Request Originates|Request Rate Threshold|Access Denied)"))
+            throw new InvalidOperationException("SEC returned a request-block page instead of a filing.");
         var text = Regex.Replace(html, @"(?is)<(script|style|noscript).*?</\1>", " ");
         text = System.Net.WebUtility.HtmlDecode(Regex.Replace(text, @"(?is)<[^>]+>", " "));
         text = Regex.Replace(text, @"\s+", " ").Trim();
@@ -137,25 +156,44 @@ public sealed class MarketDataService
         return text;
     }
 
-    private static IEnumerable<InsiderItem> ParseForm4(string xmlText, FilingItem filing)
+    internal static string GetOwnershipDocumentUrl(string url) =>
+        Regex.Replace(url, @"/xslF345[^/]+/", "/", RegexOptions.IgnoreCase);
+
+    internal static IEnumerable<InsiderItem> ParseForm4(string xmlText, FilingItem filing)
     {
         var document = XDocument.Parse(xmlText);
+        if (document.Root?.Name.LocalName != "ownershipDocument") throw new InvalidOperationException("SEC did not return an ownership XML document.");
         static IEnumerable<XElement> Desc(XContainer node, string name) => node.Descendants().Where(x => x.Name.LocalName == name);
         static string Value(XContainer node, string name) => Desc(node, name).FirstOrDefault()?.Value ?? "";
         var owner = string.Join(", ", Desc(document, "rptOwnerName").Select(x => x.Value).Where(x => x.Length > 0));
+        var footnotes = Desc(document, "footnote").Where(x => x.Attribute("id") is not null)
+            .GroupBy(x => (string)x.Attribute("id")!).ToDictionary(x => x.Key, x => x.First().Value.Trim());
+        static double? Amount(XContainer transaction, string field)
+        {
+            var node = Desc(transaction, field).FirstOrDefault();
+            return node is not null && double.TryParse(Value(node, "value"), NumberStyles.Float | NumberStyles.AllowThousands,
+                CultureInfo.InvariantCulture, out var value) && double.IsFinite(value) && value >= 0 ? value : null;
+        }
         foreach (var transaction in Desc(document, "nonDerivativeTransaction"))
         {
             var code = Value(transaction, "transactionCode");
             if (code is not ("P" or "S")) continue;
-            _ = double.TryParse(Value(Desc(transaction, "transactionShares").FirstOrDefault() ?? transaction, "value"), NumberStyles.Any, CultureInfo.InvariantCulture, out var shares);
-            _ = double.TryParse(Value(Desc(transaction, "transactionPricePerShare").FirstOrDefault() ?? transaction, "value"), NumberStyles.Any, CultureInfo.InvariantCulture, out var price);
-            yield return new(string.IsNullOrWhiteSpace(owner) ? "Unknown insider" : owner, code == "P" ? "Purchase" : "Sale", Value(Desc(transaction, "transactionDate").FirstOrDefault() ?? transaction, "value"), shares, price, Math.Round(shares * price, 2), filing.Url);
+            var shares = Amount(transaction, "transactionShares");
+            var price = Amount(transaction, "transactionPricePerShare");
+            double? total = shares * price;
+            total = total is double amount && double.IsFinite(amount) ? Math.Round(amount, 2) : null;
+            var date = Desc(transaction, "transactionDate").FirstOrDefault();
+            var notes = string.Join(" ", Desc(transaction, "footnoteId").Select(x => (string?)x.Attribute("id") ?? "")
+                .Distinct().Where(footnotes.ContainsKey).Select(id => footnotes[id]));
+            if (filing.Form == "4/A") notes = "Amended Form 4; may revise an earlier transaction. " + notes;
+            yield return new(string.IsNullOrWhiteSpace(owner) ? "Unknown insider" : owner, code == "P" ? "Purchase" : "Sale",
+                date is null ? "" : Value(date, "value"), shares, price, total, filing.Url, notes.Trim());
         }
     }
 
     private async Task FetchBenzingaAsync(MarketBundle bundle, AppSettings settings, CancellationToken token)
     {
-        if (string.IsNullOrWhiteSpace(settings.BenzingaApiKey)) { bundle.Errors.Add(new("Benzinga", "Benzinga is not configured. News and ratings remain optional.")); return; }
+        if (string.IsNullOrWhiteSpace(settings.BenzingaApiKey)) { bundle.AddError("Benzinga", "Benzinga is not configured. News and ratings remain optional."); return; }
         try
         {
             using var newsRequest = new HttpRequestMessage(HttpMethod.Get, $"https://api.benzinga.com/api/v2/news?tickers={Uri.EscapeDataString(bundle.Ticker)}&pageSize=20&page=0&displayOutput=abstract&sort=created%3Adesc&importance=high");
@@ -175,12 +213,13 @@ public sealed class MarketDataService
                 bundle.Ratings.Add(new(GetText(item, "date"), action, GetText(item, "analyst"), GetText(item, "analyst_name"), GetText(item, "rating_prior"), GetText(item, "rating_current"), GetText(item, "pt_prior"), GetText(item, "pt_current"), GetText(item, "url")));
             }
         }
-        catch (Exception ex) { bundle.Errors.Add(new("Benzinga", ex.Message)); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception ex) { bundle.AddError("Benzinga", ex.Message); }
     }
 
     private async Task FetchXAsync(MarketBundle bundle, AppSettings settings, CancellationToken token)
     {
-        if (string.IsNullOrWhiteSpace(settings.XBearerToken)) { bundle.Errors.Add(new("X", "Add an X bearer token in Settings.")); return; }
+        if (string.IsNullOrWhiteSpace(settings.XBearerToken)) { bundle.AddError("X", "Add an X bearer token in Settings."); return; }
         try
         {
             var usage = LoadXUsage();
@@ -204,7 +243,8 @@ public sealed class MarketDataService
                 var followers = user.TryGetProperty("public_metrics", out var metrics) && metrics.TryGetProperty("followers_count", out var followerNode) ? followerNode.GetInt64() : 0;
                 var isTrusted = trusted.TryGetValue(username, out var category);
                 category ??= ClassifyRole(description);
-                if (category is null || (!isTrusted && followers < settings.MinimumInfluencerFollowers && !(user.TryGetProperty("verified", out var verified) && verified.GetBoolean()))) continue;
+                if (user.TryGetProperty("parody", out var parody) && parody.ValueKind == JsonValueKind.True) continue;
+                if (category is null || (!isTrusted && followers < settings.MinimumInfluencerFollowers)) continue;
                 var score = Math.Min(100, (isTrusted ? 70 : 38) + (followers >= 1_000_000 ? 25 : followers >= 250_000 ? 20 : followers >= 50_000 ? 14 : 8));
                 var id = GetText(post, "id");
                 bundle.XPosts.Add(new(GetText(post, "text"), GetText(post, "created_at"), username, GetText(user, "name"), category, score, followers, isTrusted, isTrusted ? "trusted catalogue" : "role stated in biography", $"https://x.com/{username}/status/{id}"));
@@ -216,14 +256,15 @@ public sealed class MarketDataService
             SaveXUsage(usage);
             bundle.XUsage = new(usage.EstimatedUsd, settings.XMonthlyBudgetUsd, usage.Month);
         }
-        catch (Exception ex) { bundle.Errors.Add(new("X", ex.Message)); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception ex) { bundle.AddError("X", ex.Message); }
     }
 
     private static HttpRequestMessage SecRequest(string url, string email)
     {
         var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.UserAgent.ParseAdd($"StockLens/1.1 ({email})");
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        request.Headers.Accept.ParseAdd("application/json, application/xml, text/xml, text/html");
         return request;
     }
     private static string GetText(JsonElement node, string name) => node.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null ? value.ToString() : "";
@@ -247,8 +288,8 @@ public sealed class MarketDataService
         return null;
     }
 
-    private static string XUsagePath => Path.Combine(SettingsService.RootPath, "native-x-usage.json");
-    private static XUsageState LoadXUsage()
+    private string XUsagePath => Path.Combine(_rootPath, "native-x-usage.json");
+    private XUsageState LoadXUsage()
     {
         var month = DateTime.UtcNow.ToString("yyyy-MM");
         try
@@ -259,7 +300,7 @@ public sealed class MarketDataService
         catch { }
         return new() { Month = month };
     }
-    private static void SaveXUsage(XUsageState state) => File.WriteAllText(XUsagePath, JsonSerializer.Serialize(state));
-    private static UsageInfo CurrentXUsage(AppSettings settings) { var state = LoadXUsage(); return new(state.EstimatedUsd, settings.XMonthlyBudgetUsd, state.Month); }
+    private void SaveXUsage(XUsageState state) => File.WriteAllText(XUsagePath, JsonSerializer.Serialize(state));
+    private UsageInfo CurrentXUsage(AppSettings settings) { var state = LoadXUsage(); return new(state.EstimatedUsd, settings.XMonthlyBudgetUsd, state.Month); }
     private sealed class XUsageState { public string Month { get; set; } = ""; public double EstimatedUsd { get; set; } }
 }
