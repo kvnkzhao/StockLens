@@ -2,6 +2,9 @@ namespace StockLens;
 
 internal static class MarketFormatting
 {
+    internal static string SourceUrl(string? url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+        uri.Scheme is "http" or "https" ? uri.AbsoluteUri : "";
+
     internal static string InsiderDetails(InsiderItem item)
     {
         var shares = item.Shares is double count ? $"{count:N0} shares" : "Shares not reported";

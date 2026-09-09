@@ -28,4 +28,16 @@ Implemented R3 (raw ownership XML), R5 (X filtering and provenance), R7 (SEC err
 
 Validation: 21 core cases passed locally on 9 September 2026. Tests cover mocked provider responses, XML amounts, cache recovery, X filters, refresh gating and ticker detection.
 
-Remaining: R6 (AI accounting), R11 (provider status/scope), R12 (linked citations); version 1.1.1 packaging and final Windows CI. Interactive Windows UI and paid provider checks require the target environment and credentials.
+Checkpoint 2 also passed the full Windows workflow: https://github.com/kvnkzhao/StockLens/actions/runs/34350972198
+
+## Checkpoint 3
+
+Implemented R6 (AI accounting), R11 (provider status/scope) and R12 (linked citations). All 12 reviewed findings now have fixes.
+
+- Record a conservative estimate before sending an OpenAI request; reconcile reported input/output tokens before checking completion or parsing summary JSON. Interrupted requests retain their estimate. Serialize requests within the app and write the ledger atomically; an unreadable ledger blocks new requests.
+- Increase output/reasoning allowance from 1800 to 8192 tokens and estimate costs for the selected supported model. Display the actual model in Settings.
+- Include provider availability, partial failures, collection limits, excerpt availability and source URLs in the AI input and cache identity.
+- Persist the source catalogue with each summary, validate source IDs and add clickable title/date references to each bullet. Open only HTTP(S) sources.
+- Bump app, manifest, installer and workflow outputs to 1.1.1; run CI for test-only changes and retain test results.
+
+Validation: 32 core cases passed locally on 9 September 2026. Final Windows CI is pending. Interactive Windows UI/OCR and paid provider integration checks require the target environment and credentials; no paid requests were made during these fixes.

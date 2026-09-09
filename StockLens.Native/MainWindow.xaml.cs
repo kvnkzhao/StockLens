@@ -238,7 +238,8 @@ public partial class MainWindow : Window
         foreach (var filing in bundle.Filings) AddCard(SecPanel, string.IsNullOrWhiteSpace(filing.Description) ? "SEC filing" : filing.Description, $"Filed {filing.FilingDate} · report {filing.ReportDate}", filing.Excerpt, filing.Form, filing.Url, "#524889");
         foreach (var rating in bundle.Ratings) AddCard(RatingsPanel, string.IsNullOrWhiteSpace(rating.Analyst) ? rating.Firm : $"{rating.Firm} — {rating.Analyst}", $"{rating.RatingPrior} → {rating.RatingCurrent} · target ${rating.PricePrior} → ${rating.PriceCurrent} · {rating.Date}", "", rating.Action, rating.Url, rating.Action == "Upgrades" ? "#226A55" : "#7A3547");
         FooterStatus.Text = $"Updated {bundle.GeneratedAt.ToLocalTime():dd MMM, h:mm tt}";
-        UsageText.Text = $"AI ${bundle.AiUsage.EstimatedUsd:N2}/${bundle.AiUsage.MonthlyLimit:N0} · X ${bundle.XUsage.EstimatedUsd:N2}/${bundle.XUsage.MonthlyLimit:N0}";
+        var aiUsage = bundle.AiUsage.HasEstimate ? $"AI ~${bundle.AiUsage.EstimatedUsd:N2}/${bundle.AiUsage.MonthlyLimit:N0}" : "AI usage unavailable";
+        UsageText.Text = $"{aiUsage} · X ~${bundle.XUsage.EstimatedUsd:N2}/${bundle.XUsage.MonthlyLimit:N0}";
     }
 
     private void RenderSummary(MarketBundle bundle, Dictionary<string, string> errors)
@@ -260,7 +261,18 @@ public partial class MainWindow : Window
         {
             if (bullets.Count == 0) return;
             AddHeading(SummaryPanel, heading);
-            foreach (var bullet in bullets) AddCard(SummaryPanel, bullet.Text, "Sources: " + string.Join(", ", bullet.SourceIds));
+            foreach (var bullet in bullets)
+            {
+                var card = AddCard(SummaryPanel, bullet.Text);
+                foreach (var id in bullet.SourceIds.Distinct())
+                {
+                    var source = result.Sources.FirstOrDefault(item => item.Id == id);
+                    if (source is null) continue;
+                    var label = $"{id} · {source.Title} · {FormatDate(source.Date)}";
+                    if (MarketFormatting.SourceUrl(source.Url).Length > 0) AddSourceButton(card, label, source.Url);
+                    else card.Children.Add(new TextBlock { Text = label + " (link unavailable)", TextWrapping = TextWrapping.Wrap, FontSize = 10, Foreground = ResourceBrush("MutedBrush", "#71839B"), Margin = new Thickness(0, 8, 0, 0) });
+                }
+            }
         }
     }
 
@@ -291,7 +303,7 @@ public partial class MainWindow : Window
         });
     }
 
-    private static void AddCard(Panel panel, string title, string metadata = "", string body = "", string badge = "", string url = "", string badgeColor = "#255B49")
+    private static StackPanel AddCard(Panel panel, string title, string metadata = "", string body = "", string badge = "", string url = "", string badgeColor = "#255B49")
     {
         var stack = new StackPanel();
         if (!string.IsNullOrWhiteSpace(badge))
@@ -302,12 +314,7 @@ public partial class MainWindow : Window
         stack.Children.Add(new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = ResourceBrush("TextBrush", "#F3F7FC") });
         if (!string.IsNullOrWhiteSpace(metadata)) stack.Children.Add(new TextBlock { Text = metadata, TextWrapping = TextWrapping.Wrap, FontSize = 10, Foreground = ResourceBrush("MutedBrush", "#71839B"), Margin = new Thickness(0, 5, 0, 0) });
         if (!string.IsNullOrWhiteSpace(body)) stack.Children.Add(new TextBlock { Text = body, TextWrapping = TextWrapping.Wrap, FontSize = 11, Foreground = ResourceBrush("SecondaryTextBrush", "#B2C0D1"), LineHeight = 17, Margin = new Thickness(0, 9, 0, 0) });
-        if (!string.IsNullOrWhiteSpace(url))
-        {
-            var button = new Button { Content = "Open source  ›", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(-3, 9, 0, -3), Tag = url, Style = Application.Current.TryFindResource("GhostButtonStyle") as Style };
-            button.Click += (_, _) => Process.Start(new ProcessStartInfo((string)button.Tag) { UseShellExecute = true });
-            stack.Children.Add(button);
-        }
+        if (MarketFormatting.SourceUrl(url).Length > 0) AddSourceButton(stack, "Open source  ›", url);
         panel.Children.Add(new Border
         {
             Background = ResourceBrush("SurfaceBrush", "#0E1726"),
@@ -318,6 +325,29 @@ public partial class MainWindow : Window
             Padding = new Thickness(14, 12, 14, 12),
             Child = stack
         });
+        return stack;
+    }
+
+    private static void AddSourceButton(Panel panel, string label, string url)
+    {
+        var safeUrl = MarketFormatting.SourceUrl(url);
+        if (safeUrl.Length == 0) return;
+        var button = new Button
+        {
+            Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap },
+            HorizontalContentAlignment = HorizontalAlignment.Left, Margin = new Thickness(-3, 9, 0, -3),
+            ToolTip = safeUrl, Style = Application.Current.TryFindResource("GhostButtonStyle") as Style
+        };
+        button.Click += (_, _) =>
+        {
+            try { Process.Start(new ProcessStartInfo(safeUrl) { UseShellExecute = true }); }
+            catch (Exception ex)
+            {
+                AppLog.Write("Source", "Could not open source link", ex);
+                MessageBox.Show("Could not open the source in your browser.", "StockLens", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        };
+        panel.Children.Add(button);
     }
 
     private void SetScanState(string text, ScanVisualState state)
